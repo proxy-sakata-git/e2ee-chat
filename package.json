@@ -1,0 +1,13 @@
+{
+  "name": "e2ee-chat",
+  "version": "1.0.0",
+  "description": "End-to-End Encrypted Web Chat Relay",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "ws": "^8.23.2"
+  }
+}
