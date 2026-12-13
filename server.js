@@ -66,7 +66,9 @@ wss.on("connection", (ws) => {
       }
 
       const key = roomKey(roomId, passHash);
-      if (!rooms.has(key)) rooms.set(key, new Set());
+      if (!rooms.has(key)) {
+        rooms.set(key, new Set());
+      }
       const peers = rooms.get(key);
 
       if (peers.size >= 2 && !peers.has(ws)) {
@@ -108,7 +110,9 @@ wss.on("connection", (ws) => {
           peer.send(JSON.stringify({ type: "peer-left", peerId: ws.id }));
         }
       }
-      if (peers.size === 0) rooms.delete(ws.room);
+      if (peers.size === 0) {
+        rooms.delete(ws.room);
+      }
     }
   });
 });
