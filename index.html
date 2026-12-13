@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Safe E2EE Chat</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #090d16;
+      color: #e2e8f0;
+      display: flex;
+      justify-content: center;
+      padding: 12px;
+    }
+    .app {
+      width: 100%;
+      max-width: 640px;
+      height: 94vh;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .top {
+      padding: 12px 16px;
+      background: #0b1120;
+      border-bottom: 1px solid #1f2937;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #1e293b;
+      color: #94a3b8;
+      font-family: monospace;
+    }
+    .badge.ok {
+      background: #064e3b;
+      color: #6ee7b7;
+    }
+    .setup {
+      padding: 12px 16px;
+      background: #131c31;
+      border-bottom: 1px solid #1f2937;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    input {
+      flex: 1;
+      min-width: 140px;
+      background: #090d16;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus {
+      border-color: #3b82f6;
+    }
+    button {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.sec {
+      background: #334155;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .chat {
+      flex: 1;
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .bubble {
+      max-width: 80%;
+      padding: 10px 13px;
+      border-radius: 12px;
+      font-size: 14px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .me {
+      align-self: flex-end;
+      background: #1d4ed8;
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .them {
+      align-self: flex-start;
+      background: #1e293b;
+      color: #f1f5f9;
+      border-bottom-left-radius: 4px;
+    }
+    .info {
+      align-self: center;
+      color: #94a3b8;
+      font-size: 12px;
+      font-family: monospace;
+      text-align: center;
+    }
+    .bottom {
+      padding: 12px 16px;
+      background: #0b1120;
+      border-top: 1px solid #1f2937;
+      display: flex;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <strong>Encrypted Web Chat</strong>
+      <span id="badge" class="badge">Not Connected</span>
+    </div>
+
+    <div class="setup">
+      <div class="row">
+        <input id="relayUrl" type="text" placeholder="Relay URL (e.g. wss://your-tunnel.trycloudflare.com)" />
+      </div>
+      <div class="row">
+        <input id="roomId" type="text" placeholder="Room ID (min 12 chars)" />
+        <button id="genBtn" class="sec" type="button">Random ID</button>
+      </div>
+      <div class="row">
+        <input id="passcode" type="password" placeholder="Optional Room Passcode" />
+        <button id="joinBtn" type="button">Connect & Join</button>
+      </div>
+    </div>
+
+    <div id="chat" class="chat">
+      <div class="info">Relay URL aur Room ID daal kar Connect karein. Keys sirf aapke browser mein banengi.</div>
+    </div>
+
+    <form id="sendForm" class="bottom">
+      <input id="msgBox" type="text" placeholder="Message likhein..." disabled autocomplete="off" />
+      <button id="sendBtn" type="submit" disabled>Send</button>
+    </form>
+  </div>
+
+  <script>
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    let ws = null;
+    let keyPair = null;
+    let pubJwk = null;
+    let aesKey = null;
+
+    const badge = document.getElementById("badge");
+    const relayUrlEl = document.getElementById("relayUrl");
+    const roomIdEl = document.getElementById("roomId");
+    const passcodeEl = document.getElementById("passcode");
+    const genBtn = document.getElementById("genBtn");
+    const joinBtn = document.getElementById("joinBtn");
+    const chatEl = document.getElementById("chat");
+    const sendForm = document.getElementById("sendForm");
+    const msgBox = document.getElementById("msgBox");
+    const sendBtn = document.getElementById("sendBtn");
+
+    // Default relay suggestion for localhost testing
+    if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+      relayUrlEl.value = `ws://${location.host}`;
+    }
+
+    function addInfo(text, type = "info") {
+      const div = document.createElement("div");
+      div.className = "bubble " + type;
+      div.textContent = text;
+      chatEl.appendChild(div);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    function toB64(buf) {
+      return btoa(String.fromCharCode(...new Uint8Array(buf)));
+    }
+
+    function fromB64(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    genBtn.addEventListener("click", () => {
+      const bytes = crypto.getRandomValues(new Uint8Array(18));
+      const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      roomIdEl.value = token;
+    });
+
+    async function setupKeys() {
+      keyPair = await crypto.subtle.generateKey(
+        { name: "ECDH", namedCurve: "P-256" },
+        true,
+        ["deriveKey", "deriveBits"]
+      );
+      pubJwk = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+    }
+
+    async function deriveShared(peerJwk) {
+      const peerPub = await crypto.subtle.importKey(
+        "jwk",
+        peerJwk,
+        { name: "ECDH", namedCurve: "P-256" },
+        true,
+        []
+      );
+
+      aesKey = await crypto.subtle.deriveKey(
+        { name: "ECDH", public: peerPub },
+        keyPair.privateKey,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+
+      const bits = await crypto.subtle.deriveBits(
+        { name: "ECDH", public: peerPub },
+        keyPair.privateKey,
+        256
+      );
+      const digest = await crypto.subtle.digest("SHA-256", bits);
+      const code = Array.from(new Uint8Array(digest))
+        .slice(0, 3)
+        .map((b) => b.toString(16).padStart(2, "0").toUpperCase())
+        .join("");
+
+      badge.textContent = `E2EE • Code: ${code}`;
+      badge.classList.add("ok");
+      msgBox.disabled = false;
+      sendBtn.disabled = false;
+      addInfo(`Encryption active! Doosre user se Safety Code match karein: ${code}`);
+    }
+
+    async function encryptMsg(text) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const cipher = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        aesKey,
+        enc.encode(text)
+      );
+      return { iv: toB64(iv), data: toB64(cipher) };
+    }
+
+    async function decryptMsg(payload) {
+      const iv = fromB64(payload.iv);
+      const data = fromB64(payload.data);
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv },
+        aesKey,
+        data
+      );
+      return dec.decode(plain);
+    }
+
+    joinBtn.addEventListener("click", async () => {
+      const url = relayUrlEl.value.trim();
+      const room = roomIdEl.value.trim();
+      const passcode = passcodeEl.value.trim();
+
+      if (!url || !room) {
+        addInfo("Relay URL aur Room ID dono zaroori hain.");
+        return;
+      }
+
+      if (location.protocol === "https:" && url.startsWith("ws://")) {
+        addInfo("HTTPS site se plain ws:// allow nahi hota. wss:// URL use karein.");
+        return;
+      }
+
+      if (!window.crypto || !window.crypto.subtle) {
+        addInfo("Is browser/context mein Web Crypto available nahi hai.");
+        return;
+      }
+
+      joinBtn.disabled = true;
+      await setupKeys();
+
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        badge.textContent = "Joining...";
+        ws.send(JSON.stringify({ type: "join", room, passcode }));
+      };
+
+      ws.onmessage = async (ev) => {
+        const msg = JSON.parse(ev.data);
+
+        if (msg.type === "error") {
+          addInfo("Error: " + msg.message);
+          joinBtn.disabled = false;
+          return;
+        }
+
+        if (msg.type === "joined") {
+          addInfo("Room join ho gaya. Doosre user ka wait hai...");
+          if (msg.count === 2) {
+            ws.send(JSON.stringify({ type: "pubkey", jwk: pubJwk }));
+          }
+        }
+
+        if (msg.type === "peer-joined") {
+          addInfo("Doosra user aaya. Keys exchange ho rahi hain...");
+          ws.send(JSON.stringify({ type: "pubkey", jwk: pubJwk }));
+        }
+
+        if (msg.type === "pubkey" && !aesKey) {
+          ws.send(JSON.stringify({ type: "pubkey", jwk: pubJwk }));
+          await deriveShared(msg.jwk);
+        }
+
+        if (msg.type === "cipher" && aesKey) {
+          try {
+            const plain = await decryptMsg(msg.payload);
+            addInfo(plain, "them");
+          } catch {
+            addInfo("[Message decrypt nahi ho saka]");
+          }
+        }
+
+        if (msg.type === "peer-left") {
+          aesKey = null;
+          msgBox.disabled = true;
+          sendBtn.disabled = true;
+          badge.textContent = "Peer Left";
+          badge.classList.remove("ok");
+          addInfo("Doosra user disconnect ho gaya.");
+        }
+      };
+
+      ws.onerror = () => {
+        addInfo("WebSocket connect nahi ho paaya. Relay URL aur server check karein.");
+        joinBtn.disabled = false;
+      };
+    });
+
+    sendForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = msgBox.value.trim();
+      if (!text || !aesKey || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+      const payload = await encryptMsg(text);
+      ws.send(JSON.stringify({ type: "cipher", payload }));
+      addInfo(text, "me");
+      msgBox.value = "";
+    });
+  </script>
+</body>
+</html>
