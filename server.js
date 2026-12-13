@@ -113,3 +113,68 @@ wss.on("connection", (ws) => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`E2EE Relay Server running on port ${PORT}`);
 });
+
+
+      let room = rooms.get(roomId);
+      if (!room) {
+        room = { peers: new Set(), passcodeHash: passHash };
+        rooms.set(roomId, room);
+      } else if (room.passcodeHash) {
+        if (!passHash || !safeCompareHex(room.passcodeHash, passHash)) {
+          if (t) t.fails += 1;
+          ws.send(JSON.stringify({ type: "error", message: "Galat room passcode!" }));
+          return;
+        }
+      }
+
+      if (room.peers.size >= 2) {
+        ws.send(JSON.stringify({ type: "error", message: "Room full hai (sirf 2 log allowed)." }));
+        return;
+      }
+
+      ws.roomId = roomId;
+      room.peers.add(ws);
+
+      ws.send(JSON.stringify({ type: "joined", count: room.peers.size }));
+
+      for (const client of room.peers) {
+        if (client !== ws && client.readyState === WebSocket.OPEN) {
+          client.send(JSON.stringify({ type: "peer-joined" }));
+        }
+      }
+      return;
+    }
+
+    if ((msg.type === "pubkey" || msg.type === "cipher") && ws.roomId) {
+      const room = rooms.get(ws.roomId);
+      if (!room) return;
+
+      for (const client of room.peers) {
+        if (client !== ws && client.readyState === WebSocket.OPEN) {
+          client.send(JSON.stringify(msg));
+        }
+      }
+    }
+  });
+
+  ws.on("close", () => {
+    if (!ws.roomId) return;
+    const room = rooms.get(ws.roomId);
+    if (!room) return;
+
+    room.peers.delete(ws);
+    for (const client of room.peers) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(JSON.stringify({ type: "peer-left" }));
+      }
+    }
+    if (room.peers.size === 0) {
+      rooms.delete(ws.roomId);
+    }
+  });
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`E2EE Relay Server running on port ${PORT}`);
+});
